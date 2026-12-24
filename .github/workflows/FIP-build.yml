@@ -73,9 +73,10 @@ jobs:
             device-tree-compiler \
             python3 \
             python-is-python3 \
-            nodejs \
-            npm \
             bc
+          if ! command -v npm >/dev/null 2>&1; then
+            sudo -E apt-get -qq install -y nodejs npm
+          fi
           sudo timedatectl set-timezone "$TZ"
 
       - name: Build FIP and BL2 for GL-VB3600BE
@@ -149,7 +150,7 @@ jobs:
 
       - name: Generate release notes
         id: notes
-        if: github.event.inputs.pub_release != 'false'
+        if: github.event_name == 'push' || inputs.pub_release != false
         shell: bash
         run: |
           set -euo pipefail
@@ -185,7 +186,7 @@ jobs:
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
-        if: github.event.inputs.pub_release != 'false'
+        if: github.event_name == 'push' || inputs.pub_release != false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
