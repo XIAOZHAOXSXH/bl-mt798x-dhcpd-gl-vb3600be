@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: GPL-2.0
+#
+# Based on bl-mt798x-dhcpd by Yuzhii0718
+# Adapted for GL.iNet GL-VB3600BE (云帆 V7 Node) by XIAOZHAOXSXH
+
+name: Build GL-VB3600BE U-Boot
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      FSTHEME:
+        description: 'Failsafe WebUI 主题 (bootstrap / gl / mtk)'
+        required: false
+        default: 'bootstrap'
+        type: choice
+        options:
+          - bootstrap
+          - gl
+          - mtk
+      UBIMNG:
+        description: '启用 WebUI UBI 卷管理'
+        required: false
+        default: true
+        type: boolean
+      TELNETD:
+        description: '启用 Failsafe Telnet 控制台 (端口 23)'
+        required: false
+        default: true
+        type: boolean
+      COPY_BL2:
+        description: '同时导出 BL2 镜像'
+        required: false
+        default: true
+        type: boolean
+      pub_release:
+        description: '发布到 GitHub Release'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  TZ: Asia/Shanghai
+  BOARD: glinet_gl-vb3600be
+  SOC: mt7987
+  VERSION: SP2
+  VARIANT: default
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y \
+            gcc-aarch64-linux-gnu \
+            build-essential \
+            flex \
+            bison \
+            libssl-dev \
+            device-tree-compiler \
+            python3 \
+            python-is-python3 \
+            nodejs \
+            npm \
+            bc
+          sudo timedatectl set-timezone "$TZ"
+
+      - name: Build FIP and BL2 for GL-VB3600BE
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./build.sh
+
+          FSTHEME_IN="${{ github.event.inputs.FSTHEME || 'bootstrap' }}"
+          UBIMNG_IN="${{ github.event.inputs.UBIMNG }}"
+          TELNETD_IN="${{ github.event.inputs.TELNETD }}"
+          COPY_BL2_IN="${{ github.event.inputs.COPY_BL2 }}"
+
+          # Default to enabled on tag push (where workflow_dispatch inputs are empty)
+          [ "${UBIMNG_IN}" = "false" ] && UBIMNG_VAL=0 || UBIMNG_VAL=1
+          [ "${TELNETD_IN}" = "false" ] && TELNETD_VAL=0 || TELNETD_VAL=1
+          [ "${COPY_BL2_IN}" = "false" ] && COPY_BL2_VAL=0 || COPY_BL2_VAL=1
+
+          rm -rf output release_files
+          mkdir -p output release_files
+
+          BOARD="${BOARD}" \
+          SOC="${SOC}" \
+          VERSION="${VERSION}" \
+          VARIANT="${VARIANT}" \
+          FSTHEME="${FSTHEME_IN}" \
+          FIXED_MTDPARTS=1 \
+          MULTI_LAYOUT=0 \
+          COPY_BL2="${COPY_BL2_VAL}" \
+          UBIMNG="${UBIMNG_VAL}" \
+          TELNETD="${TELNETD_VAL}" \
+          SILENT=Y \
+          ./build.sh 2>&1 | tee build-gl-vb3600be.log
+
+          shopt -s nullglob
+          for f in output/fip-mt7987_glinet_gl-vb3600be_*.bin output/bl2-mt7987_glinet_gl-vb3600be_*.img; do
+            cp -f "$f" release_files/
+          done
+
+          if ! ls release_files/fip-mt7987_glinet_gl-vb3600be_*.bin >/dev/null 2>&1; then
+            echo "Error: FIP output image not found!" >&2
+            exit 1
+          fi
+
+          ls -lh release_files/
+
+          BUILD_TIME="$(date +"%Y.%m.%d-%H%M")"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            RELEASE_TAG="${GITHUB_REF#refs/tags/}"
+          else
+            RELEASE_TAG="${BUILD_TIME}-gl-vb3600be"
+          fi
+
+          {
+            echo "BUILD_TIME=${BUILD_TIME}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "FSTHEME_USED=${FSTHEME_IN}"
+            echo "UBIMNG_USED=${UBIMNG_VAL}"
+            echo "TELNETD_USED=${TELNETD_VAL}"
+            echo "COPY_BL2_USED=${COPY_BL2_VAL}"
+          } >> "$GITHUB_ENV"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gl-vb3600be-${{ env.BUILD_TIME }}
+          path: |
+            release_files/*
+            build-gl-vb3600be.log
+
+      - name: Generate release notes
+        id: notes
+        if: github.event.inputs.pub_release != 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > release.md << EOF
+          ## GL.iNet GL-VB3600BE (云帆 V7 Node) U-Boot & BL2
+
+          - **Board**: \`${BOARD}\` (MediaTek MT7987B, 512 MiB DDR4, 128 MiB SPI2 SPI-NAND + NMBM)
+          - **Build Version**: \`${VERSION}\` (ATF 20260123 + U-Boot 2025.07.1)
+          - **Failsafe Theme**: \`${FSTHEME_USED}\`
+          - **Options**: \`FIXED_MTDPARTS=1\`, \`UBIMNG=${UBIMNG_USED}\`, \`TELNETD=${TELNETD_USED}\`, \`COPY_BL2=${COPY_BL2_USED}\`
+          - **Commit**: \`${GITHUB_SHA}\`
+          - **Build Time**: \`${BUILD_TIME}\`
+
+          ### Checksums
+
+          | File | Size | MD5 | SHA256 |
+          | --- | --- | --- | --- |
+          EOF
+
+          for f in release_files/*; do
+            fname="$(basename "$f")"
+            fsize="$(stat -c%s "$f")"
+            fmd5="$(md5sum "$f" | awk '{print $1}')"
+            fsha="$(sha256sum "$f" | awk '{print $1}')"
+            echo "| \`${fname}\` | ${fsize} B | \`${fmd5}\` | \`${fsha}\` |" >> release.md
+          done
+
+          cat >> release.md << 'EOF'
+
+          > [!CAUTION]
+          > 刷写 Bootloader 存在变砖风险，操作前请务必备份原厂 `BL2`、`Factory` 与 `FIP` 分区。日常升级通常只需刷入 `fip-*.bin`，无需覆盖原厂 `BL2`。
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: github.event.inputs.pub_release != 'false'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: GL-VB3600BE U-Boot (${{ env.RELEASE_TAG }})
+          body_path: release.md
+          files: release_files/*
