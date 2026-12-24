@@ -48,8 +48,8 @@ openwrt-toolchain*
 node_modules/
 
 # Upstream
-u-boot-*/
-mtk-*/
+/u-boot-*/
+/mtk-*/
 *.zip
 atf-*/build/
 release_files/
