@@ -31,7 +31,12 @@ on:
         default: true
         type: boolean
       COPY_BL2:
-        description: '同时导出 BL2 镜像'
+        description: '同时导出常规 BL2 (512MB~2GB)'
+        required: false
+        default: true
+        type: boolean
+      BUILD_EXTRA_BL2:
+        description: '同时编译 4GB 专用 BL2 与 UART Ramboot BL2'
         required: false
         default: true
         type: boolean
@@ -47,6 +52,7 @@ env:
   SOC: mt7987
   VERSION: SP2
   VARIANT: default
+  AUTHOR: XIAOZHAOXS
 
 jobs:
   build:
@@ -79,7 +85,7 @@ jobs:
           fi
           sudo timedatectl set-timezone "$TZ"
 
-      - name: Build FIP and BL2 for GL-VB3600BE
+      - name: Build FIP and BL2 variants for GL-VB3600BE
         id: build
         shell: bash
         run: |
@@ -90,15 +96,18 @@ jobs:
           UBIMNG_IN="${{ github.event.inputs.UBIMNG }}"
           TELNETD_IN="${{ github.event.inputs.TELNETD }}"
           COPY_BL2_IN="${{ github.event.inputs.COPY_BL2 }}"
+          EXTRA_BL2_IN="${{ github.event.inputs.BUILD_EXTRA_BL2 }}"
 
           # Default to enabled on tag push (where workflow_dispatch inputs are empty)
           [ "${UBIMNG_IN}" = "false" ] && UBIMNG_VAL=0 || UBIMNG_VAL=1
           [ "${TELNETD_IN}" = "false" ] && TELNETD_VAL=0 || TELNETD_VAL=1
           [ "${COPY_BL2_IN}" = "false" ] && COPY_BL2_VAL=0 || COPY_BL2_VAL=1
+          [ "${EXTRA_BL2_IN}" = "false" ] && EXTRA_BL2_VAL=0 || EXTRA_BL2_VAL=1
 
           rm -rf output release_files
           mkdir -p output release_files
 
+          # 1. Build standard FIP + standard SPI-NAND BL2 (512MB~2GB, 2BG)
           BOARD="${BOARD}" \
           SOC="${SOC}" \
           VERSION="${VERSION}" \
@@ -117,9 +126,43 @@ jobs:
             cp -f "$f" release_files/
           done
 
-          if ! ls release_files/fip-mt7987_glinet_gl-vb3600be_*.bin >/dev/null 2>&1; then
-            echo "Error: FIP output image not found!" >&2
-            exit 1
+          # 2. Build extra BL2 variants: 4GB SPI-NAND, standard UART Ramboot, 4GB UART Ramboot
+          build_extra_bl2() {
+            local cfg_file="$1"
+            local suffix="$2"
+            local expect_ext="$3"
+
+            echo "=== Building extra BL2: ${cfg_file} (${suffix}) ===" | tee -a build-gl-vb3600be.log
+            rm -rf atf-20260123/build
+            mkdir -p atf-20260123/build
+            cp -f "atf-20260123/configs/${cfg_file}" atf-20260123/build/.config
+
+            make -C atf-20260123 olddefconfig 2>&1 | tee -a build-gl-vb3600be.log
+            echo "--- Resolved ATF .config (${suffix}) ---" | tee -a build-gl-vb3600be.log
+            grep -E '^(PLAT|BOOT_DEVICE|DDR4_4BG_MODE|SPIM_NAND_PREFER_SPI2|NMBM|RAM_BOOT_UART_DL|DDR4_FREQ_3200|DRAM_DEBUG_LOG)=' atf-20260123/build/.config | tee -a build-gl-vb3600be.log
+
+            make -C atf-20260123 bl2 \
+              CONFIG_CROSS_COMPILER="aarch64-linux-gnu-" \
+              CROSS_COMPILER="aarch64-linux-gnu-" \
+              CROSS_COMPILE="aarch64-linux-gnu-" \
+              -j "$(nproc)" 2>&1 | tee -a build-gl-vb3600be.log
+
+            local src_bin="atf-20260123/build/${SOC}/release/bl2.${expect_ext}"
+            if [ ! -f "${src_bin}" ]; then
+              echo "Error: expected ${src_bin} not found!" >&2
+              exit 1
+            fi
+            local md5
+            md5="$(md5sum "${src_bin}" | awk '{print $1}')"
+            local out_name="bl2-${SOC}_${BOARD}_${VERSION}-${suffix}-${AUTHOR}_md5-${md5}.${expect_ext}"
+            cp -f "${src_bin}" "release_files/${out_name}"
+            echo "Built release_files/${out_name} ($(stat -c%s "${src_bin}") bytes)" | tee -a build-gl-vb3600be.log
+          }
+
+          if [ "${EXTRA_BL2_VAL}" = "1" ]; then
+            build_extra_bl2 "mt7987_glinet_gl-vb3600be_4gb_defconfig" "4GB" "img"
+            build_extra_bl2 "mt7987_glinet_gl-vb3600be_ramboot_defconfig" "ramboot" "bin"
+            build_extra_bl2 "mt7987_glinet_gl-vb3600be_4gb_ramboot_defconfig" "4GB-ramboot" "bin"
           fi
 
           ls -lh release_files/
@@ -138,7 +181,63 @@ jobs:
             echo "UBIMNG_USED=${UBIMNG_VAL}"
             echo "TELNETD_USED=${TELNETD_VAL}"
             echo "COPY_BL2_USED=${COPY_BL2_VAL}"
+            echo "EXTRA_BL2_USED=${EXTRA_BL2_VAL}"
           } >> "$GITHUB_ENV"
+
+      - name: Verify generated FIP and BL2 binaries
+        shell: bash
+        run: |
+          python3 - << 'PYEOF'
+          import glob, hashlib, os
+
+          def verify_md5(path):
+              data = open(path, "rb").read()
+              md5 = hashlib.md5(data).hexdigest()
+              assert f"_md5-{md5}." in os.path.basename(path), f"MD5 mismatch in filename: {path}"
+              return data
+
+          fips = glob.glob("release_files/fip-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS-dhcpd-fixed-parts_md5-*.bin")
+          assert len(fips) == 1, f"Expected 1 FIP, found {fips}"
+          fip_data = verify_md5(fips[0])
+          assert fip_data[:4] == b"\x01\x00\x64\xaa", "Invalid FIP TOC magic"
+          assert len(fip_data) <= 0x200000, f"FIP too large: {len(fip_data)}"
+          print(f"[OK] FIP verified: {os.path.basename(fips[0])} ({len(fip_data)} B)")
+
+          if os.environ.get("COPY_BL2_USED") == "1":
+              std_bl2 = glob.glob("release_files/bl2-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS_md5-*.img")
+              assert len(std_bl2) == 1, f"Expected 1 standard BL2, found {std_bl2}"
+              d = verify_md5(std_bl2[0])
+              assert b"SPINAND!" in d[:0x1000], "Standard BL2 missing SPINAND header"
+              assert b"NMBM" in d, "Standard BL2 missing NMBM"
+              assert b"EMI: DDR4 4BG mode" not in d, "Standard BL2 must NOT have DDR4 4BG mode!"
+              print(f"[OK] Standard SPI-NAND BL2 verified: {os.path.basename(std_bl2[0])} ({len(d)} B)")
+
+          if os.environ.get("EXTRA_BL2_USED") == "1":
+              bl2_4gb = glob.glob("release_files/bl2-mt7987_glinet_gl-vb3600be_SP2-4GB-XIAOZHAOXS_md5-*.img")
+              assert len(bl2_4gb) == 1, f"Expected 1 4GB BL2, found {bl2_4gb}"
+              d = verify_md5(bl2_4gb[0])
+              assert b"SPINAND!" in d[:0x1000], "4GB BL2 missing SPINAND header"
+              assert b"NMBM" in d, "4GB BL2 missing NMBM"
+              assert b"EMI: DDR4 4BG mode" in d, "4GB BL2 missing DDR4 4BG mode!"
+              assert b"/soc/spi@11009800" in d, "4GB BL2 missing SPI2 path!"
+              print(f"[OK] 4GB SPI-NAND BL2 verified: {os.path.basename(bl2_4gb[0])} ({len(d)} B)")
+
+              bl2_ram = glob.glob("release_files/bl2-mt7987_glinet_gl-vb3600be_SP2-ramboot-XIAOZHAOXS_md5-*.bin")
+              assert len(bl2_ram) == 1, f"Expected 1 standard ramboot BL2, found {bl2_ram}"
+              d = verify_md5(bl2_ram[0])
+              assert b"Starting UART download handshake" in d, "Ramboot BL2 missing UART DL"
+              assert b"EMI: DDR4 4BG mode" not in d, "Standard ramboot BL2 must NOT have DDR4 4BG mode!"
+              print(f"[OK] Standard UART Ramboot BL2 verified: {os.path.basename(bl2_ram[0])} ({len(d)} B)")
+
+              bl2_4gb_ram = glob.glob("release_files/bl2-mt7987_glinet_gl-vb3600be_SP2-4GB-ramboot-XIAOZHAOXS_md5-*.bin")
+              assert len(bl2_4gb_ram) == 1, f"Expected 1 4GB ramboot BL2, found {bl2_4gb_ram}"
+              d = verify_md5(bl2_4gb_ram[0])
+              assert b"Starting UART download handshake" in d, "4GB ramboot BL2 missing UART DL"
+              assert b"EMI: DDR4 4BG mode" in d, "4GB ramboot BL2 missing DDR4 4BG mode!"
+              print(f"[OK] 4GB UART Ramboot BL2 verified: {os.path.basename(bl2_4gb_ram[0])} ({len(d)} B)")
+
+          print("ALL BINARY CHECKS PASSED!")
+          PYEOF
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -157,17 +256,17 @@ jobs:
           cat > release.md << EOF
           ## GL.iNet GL-VB3600BE (云帆 V7 Node) U-Boot & BL2
 
-          - **Board**: \`${BOARD}\` (MediaTek MT7987B, 512 MiB DDR4, 128 MiB SPI2 SPI-NAND + NMBM)
+          - **Board**: \`${BOARD}\` (MediaTek MT7987B, DDR4-3200, 128 MiB SPI2 SPI-NAND + NMBM)
           - **Build Version**: \`${VERSION}\` (ATF 20260123 + U-Boot 2025.07.1)
           - **Failsafe Theme**: \`${FSTHEME_USED}\`
-          - **Options**: \`FIXED_MTDPARTS=1\`, \`UBIMNG=${UBIMNG_USED}\`, \`TELNETD=${TELNETD_USED}\`, \`COPY_BL2=${COPY_BL2_USED}\`
+          - **Options**: \`FIXED_MTDPARTS=1\`, \`UBIMNG=${UBIMNG_USED}\`, \`TELNETD=${TELNETD_USED}\`, \`COPY_BL2=${COPY_BL2_USED}\`, \`EXTRA_BL2=${EXTRA_BL2_USED}\`
           - **Commit**: \`${GITHUB_SHA}\`
           - **Build Time**: \`${BUILD_TIME}\`
 
-          ### Checksums
+          ### 文件说明与校验值
 
-          | File | Size | MD5 | SHA256 |
-          | --- | --- | --- | --- |
+          | 文件 | 用途说明 | 大小 | MD5 | SHA256 |
+          | --- | --- | --- | --- | --- |
           EOF
 
           for f in release_files/*; do
@@ -175,13 +274,34 @@ jobs:
             fsize="$(stat -c%s "$f")"
             fmd5="$(md5sum "$f" | awk '{print $1}')"
             fsha="$(sha256sum "$f" | awk '{print $1}')"
-            echo "| \`${fname}\` | ${fsize} B | \`${fmd5}\` | \`${fsha}\` |" >> release.md
+            case "$fname" in
+              fip-*)
+                fdesc="U-Boot FIP（通用 512MB~4GB，日常仅刷此文件）"
+                ;;
+              bl2-*-4GB-ramboot-*)
+                fdesc="4GB 专用 UART Ramboot BL2（硬改 4GB 后串口无损测试）"
+                ;;
+              bl2-*-4GB-*)
+                fdesc="4GB 专用 SPI-NAND BL2（仅硬改 4GB 4BG 颗粒后刷入 \`mtd0\`）"
+                ;;
+              bl2-*-ramboot-*)
+                fdesc="常规 UART Ramboot BL2（512MB~2GB 拆机串口救砖/测试）"
+                ;;
+              bl2-*)
+                fdesc="常规 SPI-NAND BL2（兼容原机 512MB / 1GB / 2GB 颗粒）"
+                ;;
+              *)
+                fdesc="GL-VB3600BE 镜像"
+                ;;
+            esac
+            echo "| \`${fname}\` | ${fdesc} | ${fsize} B | \`${fmd5}\` | \`${fsha}\` |" >> release.md
           done
 
           cat >> release.md << 'EOF'
 
           > [!CAUTION]
-          > 刷写 Bootloader 存在变砖风险，操作前请务必备份原厂 `BL2`、`Factory` 与 `FIP` 分区。日常升级通常只需刷入 `fip-*.bin`，无需覆盖原厂 `BL2`。
+          > - 刷写 Bootloader 存在变砖风险，操作前请务必备份原厂 `BL2`、`Factory` 与 `FIP` 分区。日常升级通常只需刷入 `fip-*.bin`，无需覆盖原厂 `BL2`。
+          > - **切勿将 `4GB` 专用 BL2（开启 `DDR4_4BG_MODE=1`）刷入未更换 4GB 颗粒的原机 512MB（2BG）设备**，否则会导致内存无法校准开机！硬改 4GB 颗粒后，强烈建议先使用 `*-4GB-ramboot-*.bin` 配合 `mtk_uartboot` 串口内存引导验证确认识别 4096MB，再刷入 `*-4GB-*.img`。
           EOF
 
       - name: Publish GitHub Release

@@ -1,6 +1,6 @@
 # GL.iNet GL-VB3600BE (云帆 V7 Node) U-Boot & ATF
 
-专为 **GL.iNet GL-VB3600BE（云帆 V7 Node，MediaTek MT7987B）** 适配的 U-Boot 2025 + ARM Trusted Firmware（ATF `20260123`）开源引导固件，基于 [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 构建，内置 DHCPD、中英文现代化 Failsafe WebUI、UBI 卷管理、闪存备份/编辑、环境变量管理、网页终端及 Telnet 控制台。
+专为 **GL.iNet GL-VB3600BE（云帆 V7 Node，MediaTek MT7987B）** 适配的 U-Boot 2025 + ARM Trusted Firmware（ATF `20260123`）开源引导固件，基于 [Yuzhii0718/bl-mt798x-dhcpd](https://github.com/Yuzhii0718/bl-mt798x-dhcpd) 构建，内置 DHCPD、中英文现代化 Failsafe WebUI、UBI 卷管理、闪存备份/编辑、环境变量管理、网页终端及 Telnet 控制台，同时提供面向硬改内存（2GB / 4GB）与拆机串口救砖的专用 BL2 镜像。
 
 > [!CAUTION]
 > **风险提示：刷写 Bootloader（U-Boot / BL2）属于高风险操作，操作不当可能导致设备变砖。刷入前请务必先完整备份原厂 `BL2`、`Factory`（含 MAC / SN / WiFi 校准数据）与 `FIP` 分区，自担操作风险。**
@@ -19,6 +19,7 @@
   - U-Boot 环境变量可视化管理
   - 网页终端 & Telnet 控制台（默认端口 `23`）
 - **原厂双向兼容**：设备树 `compatible` 同时兼容 `glinet,gl-vb3600be` 与原厂 `mediatek,mt7987a-spim-snand`，可在 WebUI 中直接互刷本 U-Boot 与原厂 U-Boot。
+- **内存扩容与串口救砖支持**：U-Boot 原生支持自动探测最高 4GB DDR4 并动态修正内核 `/memory` 节点；同时独立产出 **4GB 专用 BL2（`DDR4_4BG_MODE=1`）** 以及 **常规 / 4GB UART Ramboot BL2** 方便硬改无损测试与救砖。
 
 ---
 
@@ -30,7 +31,7 @@
 | --- | --- |
 | **设备型号** | GL.iNet GL-VB3600BE（云帆 V7 Node） |
 | **SoC** | MediaTek MT7987B（双核 Cortex-A53） |
-| **内存** | 512 MiB DDR4-3200（`0x40000000`, `0x20000000`） |
+| **内存** | 原机 512 MiB DDR4-3200（`0x40000000` 起，U-Boot / ATF 最高支持探测至 4GB） |
 | **闪存** | Macronix 128 MiB SPI-NAND（挂载于 **`spi2` / `spi@11009800`**，启用 **MTK-NMBM**） |
 | **固定分区表** | `nmbm0:1024k(bl2),512k(u-boot-env),4096k(factory),2048k(fip),256k(log),256k(CFG),256k(flag),122624k(ubi)` |
 | **有线网口 `eth0`** | GMAC0（SGMII0 `2500base-x`），外置 2.5G PHY：RTL8221B（MDIO 地址 `7`，复位引脚 `GPIO 42` 低有效，同时编译 Motorcomm YT8821 驱动以兼容备选物料）；U-Boot 默认激活口 |
@@ -42,15 +43,41 @@
 
 ## 固件产物说明
 
-GitHub Actions 每次发布仅产出本型号的固件文件：
+GitHub Actions 每次发布仅产出本型号（`GL-VB3600BE`）的镜像文件：
 
-- **U-Boot（FIP）镜像**（日常刷入此文件即可）：
-  `fip-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS-dhcpd-fixed-parts_md5-<md5>.bin`
-- **Preloader（BL2）镜像**（救砖或完整替换备用，日常无需刷入）：
-  `bl2-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS_md5-<md5>.img`
+| 产物文件名模式 | 适用场景 | 备注 |
+| --- | --- | --- |
+| `fip-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS-dhcpd-fixed-parts_md5-*.bin` | **U-Boot（FIP）主镜像** | 通用 512MB ~ 4GB，日常仅刷此文件即可 |
+| `bl2-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS_md5-*.img` | **常规 SPI-NAND BL2** | 兼容原机 512MB 以及硬改 1GB / 2GB 常规 2BG DDR4 颗粒 |
+| `bl2-mt7987_glinet_gl-vb3600be_SP2-4GB-XIAOZHAOXS_md5-*.img` | **4GB 专用 SPI-NAND BL2** | 开启 `_MT7987_DDR4_4GB=y`（`DDR4_4BG_MODE=1`），**仅限硬改 4GB 4BG 颗粒后刷入 `mtd0`** |
+| `bl2-mt7987_glinet_gl-vb3600be_SP2-ramboot-XIAOZHAOXS_md5-*.bin` | **常规 UART Ramboot BL2** | 512MB ~ 2GB 设备拆机接 TTL 配合 `mtk_uartboot` 无损启动/救砖 |
+| `bl2-mt7987_glinet_gl-vb3600be_SP2-4GB-ramboot-XIAOZHAOXS_md5-*.bin` | **4GB 专用 UART Ramboot BL2** | 硬改 4GB 颗粒后先用串口内存引导测试是否识别 4096MB |
 
 > [!NOTE]
-> 如需刷入 U-Boot，**强烈建议保留原厂 `BL2`（`mtd0`），仅更新 `FIP`（`mtd3`）分区**。实测原厂 `BL2` 可无损引导本项目的 FIP 镜像。
+> 日常使用原机 512MB（或仅硬改至 1GB / 2GB 标准 2BG 颗粒）时，**强烈建议保留原厂 `BL2`（`mtd0`），仅更新 `FIP`（`mtd3`）分区**。
+
+---
+
+## 硬改内存（2GB / 4GB）与串口无损测试说明
+
+> [!WARNING]
+> **切勿在未更换 4GB 颗粒的原机 512MB（2BG）设备上刷入 `*-4GB-*.img`！**
+> `DDR4_4BG_MODE=1` 会在内存校准前强制将控制器切至 4 Bank Groups（4BG）模式，会导致常规 2BG（512MB / 1GB / 2GB）颗粒无法开机。
+
+1. **硬件选型与 PCB 走线提示**：
+   - MT7987 的当前官方 DRAM 驱动为 **单通道 16-bit、单 Rank（`rank_num = 1`，单 `CS0`）**。
+   - **升级 2GB（最稳妥）**：更换单颗标准 16Gb（2GB）x16 2BG 96-ball DDR4-3200 颗粒，使用**常规 BL2**（无需 4BG 模式）即可自动探测识别 2048MB（前提是主板 PCB 已连通 `A16`）。
+   - **升级 4GB**：需要满足单 Rank 4BG 组织（`2x8-bit` 双颗 16Gb 或单 Rank 32Gb x16 4BG 颗粒，且 PCB 对应 `BG1` / 高位地址焊盘已连线；常见 DDP 双 Rank 叠封 4GB 颗粒在单 Rank 控制器/未引出 `CS1` 的主板上通常只识别 2GB）。
+2. **推荐无损测试流程（强烈建议先用串口测试再刷 `mtd0`）**：
+   - 焊好新颗粒后，先不覆盖 Flash 里的原厂 `BL2`，接好 TTL 串口并使用 [mtk_uartboot](https://github.com/981213/mtk_uartboot/releases) 进行内存引导测试：
+     ```bash
+     # 硬改 4GB 颗粒测试（查看串口日志是否打印 "EMI: DDR4 4BG mode" 与 "DRAM: 4096MB"）
+     mtk_uartboot -s /dev/ttyUSB0 -p bl2-mt7987_glinet_gl-vb3600be_SP2-4GB-ramboot-XIAOZHAOXS_md5-*.bin -f fip-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS-dhcpd-fixed-parts_md5-*.bin
+
+     # 常规 512MB~2GB 救砖或 1GB/2GB 颗粒测试
+     mtk_uartboot -s /dev/ttyUSB0 -p bl2-mt7987_glinet_gl-vb3600be_SP2-ramboot-XIAOZHAOXS_md5-*.bin -f fip-mt7987_glinet_gl-vb3600be_SP2-XIAOZHAOXS-dhcpd-fixed-parts_md5-*.bin
+     ```
+   - 串口内存引导成功进入 WebUI 且确认 `内存` 正常显示 `4096.00 MiB`（或 `2048.00 MiB`）且系统稳定后，再在 WebUI 的 **更新 BL2（`/bl2.html`）** 页面刷入对应的 `bl2-...-4GB-...img`（或常规 `bl2-...img`）。
 
 ---
 
@@ -86,8 +113,8 @@ GitHub Actions 每次发布仅产出本型号的固件文件：
 本仓库已配置专属工作流 [`.github/workflows/FIP-build.yml`](.github/workflows/FIP-build.yml)：
 
 - 在仓库的 **Actions → Build GL-VB3600BE U-Boot → Run workflow** 手动触发编译并自动发布 Release；
-- 或推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`）自动触发编译发布。
-- Release 中仅包含 `GL-VB3600BE` 的 `fip-*.bin` 与 `bl2-*.img` 固件及完整 MD5 / SHA256 校验值。
+- 或推送 `v*` 标签（如 `git tag v1.1.0 && git push origin v1.1.0`）自动触发编译发布。
+- Release 中仅包含 `GL-VB3600BE` 的 FIP、常规 BL2、4GB 专用 BL2 及 UART Ramboot BL2，并附带自动二进制校验与完整 MD5 / SHA256 校验表。
 
 ### 本地编译（Ubuntu 24.04 / WSL2）
 
@@ -99,7 +126,7 @@ GitHub Actions 每次发布仅产出本型号的固件文件：
      device-tree-compiler python3 python-is-python3 nodejs npm bc
    ```
 
-2. 一键编译 FIP 与 BL2：
+2. 编译 FIP 与常规 SPI-NAND BL2（512MB ~ 2GB）：
 
    ```bash
    BOARD=glinet_gl-vb3600be \
@@ -116,7 +143,17 @@ GitHub Actions 每次发布仅产出本型号的固件文件：
    ./build.sh
    ```
 
-编译产物位于 `output/` 目录。
+3. 单独编译 4GB 专用 BL2 / UART Ramboot BL2：
+
+   ```bash
+   # 4GB SPI-NAND BL2（替换为 _ramboot_defconfig 或 _4gb_ramboot_defconfig 可编 Ramboot 版）
+   rm -rf atf-20260123/build && mkdir -p atf-20260123/build
+   cp atf-20260123/configs/mt7987_glinet_gl-vb3600be_4gb_defconfig atf-20260123/build/.config
+   make -C atf-20260123 olddefconfig
+   make -C atf-20260123 bl2 CROSS_COMPILE=aarch64-linux-gnu- -j "$(nproc)"
+   # SPI-NAND 产物：atf-20260123/build/mt7987/release/bl2.img
+   # UART Ramboot 产物：atf-20260123/build/mt7987/release/bl2.bin
+   ```
 
 ---
 
